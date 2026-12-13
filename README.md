@@ -11,7 +11,7 @@ package are easy to tell apart from pandas, seaborn or statsmodels calls.
 Pin to a tag, so a notebook keeps producing the same output after the package changes:
 
 ```python
-%pip install -q "git+https://github.com/paulmarkrussell/pmr-ds-utils.git@v0.1.0"
+%pip install -q "git+https://github.com/paulmarkrussell/pmr-ds-utils.git@v0.2.0"
 ```
 
 ```python
@@ -20,7 +20,10 @@ from pmr_ds_utils import (
     pmr_concentration_table,
     pmr_histogram_boxplot,
     pmr_vif_table,
-    pmr_rmse, pmr_mae, pmr_mape, pmr_r2,
+    pmr_rmse,
+    pmr_mae,
+    pmr_mape,
+    pmr_r2,
 )
 ```
 
@@ -38,6 +41,9 @@ All functions take an optional `names` dictionary mapping column codes to readab
 | `pmr_summary_table(df, names=None, skew_limits=(0.5, 2))` | `df.describe().T` plus three columns, with rows colour-coded by shape |
 | `pmr_concentration_table(df, names=None, limits=(20, 50))` | Distinct values per column and the share of rows on the most common value |
 | `pmr_histogram_boxplot(data, feature, names=None, figsize=(10, 5), bins=30)` | Box plot above a histogram with KDE, mean and median marked |
+| `pmr_grouped_correlation_heatmap(df, groups, names=None, title=..., figsize=(12, 8), cmap="Spectral")` | Correlation heatmap with the variables reordered into groups, and a line between groups |
+| `pmr_target_correlation_table(df, target, names=None, log_target=False, limits=(0.3, 0.6), curve_gap=0.1)` | Each feature's correlation with the target, strongest first, with strength and shape labels |
+| `pmr_strong_pairs_table(df, target=None, names=None, limits=(0.7, 0.9))` | Every strongly correlated pair, grouped into feature overlap and links to the target |
 
 **`pmr_summary_table`** exists because `describe()` is deliberately minimal: it returns count,
 mean, standard deviation, min, quartiles and max, and nothing else. Judging whether a column is
@@ -64,6 +70,37 @@ pmr_concentration_table(df, names=column_names)
 pmr_histogram_boxplot(df, "CRIM", names=column_names)
 ```
 
+**`pmr_grouped_correlation_heatmap`** draws the usual correlation matrix with its rows and
+columns moved so that each group sits together. Nothing is recalculated; related variables are
+simply placed side by side so a wider pattern can be seen. `groups` is a dictionary of group
+label to column codes (or a list of lists), in the order the groups should appear.
+
+```python
+pmr_grouped_correlation_heatmap(
+    df,
+    groups={"Falls with price": ["CRIM", "NOX"], "Rises with price": ["RM", "MEDV"]},
+    names=column_names,
+)
+```
+
+**`pmr_target_correlation_table`** puts the standard (Pearson) and rank (Spearman) correlation
+of each feature with the target side by side. Where the rank correlation is stronger by
+`curve_gap` or more, the relationship is labelled "Curved": the feature moves with the target
+more consistently than a straight line can capture. `log_target=True` adds the correlation with
+the log of the target, to show whether a log transformation would help.
+
+```python
+pmr_target_correlation_table(df, target="MEDV", names=column_names, log_target=True)
+```
+
+**`pmr_strong_pairs_table`** lists every pair of variables whose correlation is at or above the
+first limit. A pair of two features is a multicollinearity warning ("Feature overlap"); a pair
+that includes the `target` is a useful predictor ("Link to ...").
+
+```python
+pmr_strong_pairs_table(df, target="MEDV", names=column_names)
+```
+
 The table functions return a pandas `Styler`. The numbers behind it are in `.data`:
 
 ```python
@@ -79,6 +116,7 @@ pmr_summary_table(df).data["skew"]
 | `pmr_mae(actual, predicted)` | Mean absolute error |
 | `pmr_mape(actual, predicted)` | Mean absolute percentage error |
 | `pmr_r2(actual, predicted)` | R-squared |
+| `pmr_model_performance(model, X_train, X_test, y_train, y_test, scales=None, limits=(5, 10))` | The four metrics on train and test, with a verdict and a naive baseline |
 
 **`pmr_vif_table`** reports, for each feature, the VIF, the share of its variation the other
 features already explain (`(1 - 1/VIF) * 100`), the two features it is most correlated with,
@@ -88,6 +126,19 @@ and a status. If `train` has no constant column, one is added for the calculatio
 import statsmodels.api as sm
 
 pmr_vif_table(sm.add_constant(X_train), names=column_names)
+```
+
+**`pmr_model_performance`** works with any fitted model that has a `predict` method. For each
+metric it shows the train and test values, how much worse test is than train as a percentage
+(with a verdict from `limits`), and the same metric for a naive baseline that predicts the
+training median for every row. `scales` reports the metrics on more than one scale: for a model
+fitted on a log target, the example below gives each metric on the log scale and converted back
+to the original units.
+
+```python
+import numpy as np
+
+pmr_model_performance(model, X_train, X_test, y_train, y_test, scales={"log": None, "$": np.exp})
 ```
 
 ## Development

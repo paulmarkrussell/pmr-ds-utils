@@ -3,7 +3,14 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from pmr_ds_utils import pmr_concentration_table, pmr_histogram_boxplot, pmr_summary_table
+from pmr_ds_utils import (
+    pmr_concentration_table,
+    pmr_grouped_correlation_heatmap,
+    pmr_histogram_boxplot,
+    pmr_strong_pairs_table,
+    pmr_summary_table,
+    pmr_target_correlation_table,
+)
 
 
 @pytest.fixture
@@ -132,3 +139,112 @@ def test_histogram_boxplot_without_names(shapes):
     assert ax_box.get_title().startswith("Distribution of sym ")
     assert ax_hist.get_xlabel() == "sym"
     plt.close("all")
+
+
+@pytest.fixture
+def related() -> pd.DataFrame:
+    """A target with a straight-line driver, a curved driver, an overlapping pair and noise."""
+    rng = np.random.default_rng(1)
+    x = np.linspace(1, 10, 200)
+    return pd.DataFrame(
+        {
+            "linear": x + rng.normal(scale=0.3, size=200),
+            "copy": x + rng.normal(scale=0.05, size=200),  # almost the same as linear
+            "curved": np.exp(-x) + rng.normal(scale=1e-6, size=200),
+            "noise": rng.normal(size=200),
+            "y": x,
+            "text": ["a"] * 200,
+        }
+    )
+
+
+def test_target_correlation_table_labels(related):
+    table = pmr_target_correlation_table(related, "y").data
+    assert "y" not in table.index and "text" not in table.index
+    assert table.loc["linear", ["strength", "shape"]].tolist() == ["Strong", "Close to linear"]
+    assert table.loc["curved", "shape"] == "Curved"
+    assert table.loc["noise", "strength"] == "Weak"
+    assert table["correlation"].abs().is_monotonic_decreasing
+    assert table.loc["linear", "explains alone %"] == pytest.approx(
+        related["linear"].corr(related["y"]) ** 2 * 100
+    )
+    assert table.loc["curved", "rank correlation"] == pytest.approx(
+        related["curved"].corr(related["y"], method="spearman")
+    )
+
+
+def test_target_correlation_table_log_names_and_limits(related):
+    styled = pmr_target_correlation_table(
+        related, "y", names={"y": "Outcome", "linear": "Driver"}, log_target=True, limits=(0.3, 2)
+    )
+    table = styled.data
+    assert table.loc["linear", "Name"] == "Driver"
+    assert table.loc["linear", "with log(Outcome)"] == pytest.approx(
+        related["linear"].corr(np.log(related["y"]))
+    )
+    # With an unreachable "strong" limit nothing is labelled Strong.
+    assert "Strong" not in table["strength"].values
+    assert styled.caption.startswith("Relationship with Outcome.")
+    assert "with log" not in "".join(pmr_target_correlation_table(related, "y").data.columns)
+
+
+def test_strong_pairs_table_groups_and_order(related):
+    styled = pmr_strong_pairs_table(related, target="y", names={"y": "Outcome"})
+    table = styled.data
+    groups = table.index.get_level_values("Group")
+    assert list(groups.categories) == [
+        "Feature overlap: very strong",
+        "Feature overlap: strong",
+        "Link to Outcome",
+    ]
+    assert ("Feature overlap: very strong", "linear (linear)", "copy (copy)") in table.index
+    assert ("Link to Outcome", "linear (linear)", "Outcome (y)") in table.index
+    assert not any("noise" in variable for variable in table.index.get_level_values(1))
+    # Most serious group first.
+    assert groups[0] == "Feature overlap: very strong"
+    assert groups[-1] == "Link to Outcome"
+    assert "color: red" in styled.to_html() and "color: green" in styled.to_html()
+    assert styled.caption.endswith("Green: strong link to Outcome.")
+
+
+def test_strong_pairs_table_without_target_or_pairs(related):
+    table = pmr_strong_pairs_table(related).data
+    assert set(table.index.get_level_values("Group")) <= {
+        "Feature overlap: very strong",
+        "Feature overlap: strong",
+    }
+    assert (
+        table.loc[("Feature overlap: very strong", "linear", "y"), "Direction"] == "Move together"
+    )
+    empty = pmr_strong_pairs_table(related[["linear", "noise"]])
+    assert len(empty.data) == 0
+    empty.to_html()
+
+
+def test_grouped_correlation_heatmap_orders_and_separates(related):
+    groups = {"drivers": ["linear", "copy"], "other": ["noise"], "target": ["y"]}
+    pmr_grouped_correlation_heatmap(related, groups, names={"y": "Outcome"}, title="Grouped")
+    ax = plt.gcf().axes[0]
+    assert [tick.get_text() for tick in ax.get_xticklabels()] == [
+        "linear",
+        "copy",
+        "noise",
+        "Outcome",
+    ]
+    assert ax.get_title() == "Grouped"
+    # Two boundaries (after 2 and after 3 variables), drawn horizontally and vertically.
+    assert sorted(line.get_ydata()[0] for line in ax.lines if len(set(line.get_ydata())) == 1) == [
+        2,
+        3,
+    ]
+    assert len(ax.lines) == 4
+    plt.close("all")
+
+
+def test_grouped_correlation_heatmap_accepts_lists_and_validates(related):
+    pmr_grouped_correlation_heatmap(related, [["linear"], ["y"]])
+    plt.close("all")
+    with pytest.raises(ValueError, match="more than one group"):
+        pmr_grouped_correlation_heatmap(related, [["linear"], ["linear"]])
+    with pytest.raises(ValueError, match="not in df"):
+        pmr_grouped_correlation_heatmap(related, [["missing"]])

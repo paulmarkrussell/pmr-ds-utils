@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from numbers import Real
 
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 import seaborn as sns
 from pandas.io.formats.style import Styler
@@ -240,3 +241,250 @@ def pmr_histogram_boxplot(
     # Name plus column code, so the chart can be traced back to the data.
     ax_hist.set_xlabel(f"{name} ({feature})" if name != feature else feature)
     plt.show()
+
+
+def pmr_grouped_correlation_heatmap(
+    df: pd.DataFrame,
+    groups: Mapping[str, Sequence[str]] | Sequence[Sequence[str]],
+    names: Mapping[str, str] | None = None,
+    title: str = "Correlation matrix, variables grouped",
+    figsize: tuple[float, float] = (12, 8),
+    cmap: str = "Spectral",
+) -> None:
+    """Plot the correlation matrix with its variables reordered into groups.
+
+    In a plain correlation heatmap the variables are in dataset order, so related variables
+    are scattered and any wider pattern is hard to see. This draws the same correlations with
+    the rows and columns moved so that each group sits together, and a black line between
+    groups. Nothing is recalculated: only the order changes.
+
+    Parameters
+    ----------
+    df
+        The data. Correlations are calculated across all of its numeric columns.
+    groups
+        The groups, in the order they should appear: either a mapping of group label to a list
+        of column codes, or simply a list of lists. Columns left out of every group are not
+        shown. A column may appear only once.
+    names
+        Optional mapping of column code to business name, used for the axis labels.
+    title, figsize, cmap
+        Chart title, figure size in inches, and colour map. The colour scale always runs
+        from -1 to +1, so two heatmaps can be compared.
+    """
+    group_lists = [list(g) for g in (groups.values() if isinstance(groups, Mapping) else groups)]
+    order = [column for group in group_lists for column in group]
+    if len(order) != len(set(order)):
+        raise ValueError("a column appears in more than one group")
+    missing = [column for column in order if column not in df.columns]
+    if missing:
+        raise ValueError(f"columns not in df: {missing}")
+
+    grouped_corr = df.corr(numeric_only=True).loc[order, order]
+    if names is not None:
+        grouped_corr.index = grouped_corr.columns = _business_names(order, names)
+
+    plt.figure(figsize=figsize)
+    ax = sns.heatmap(grouped_corr, annot=True, fmt=".2f", cmap=cmap, vmin=-1, vmax=1)
+    # A line after each group except the last: the boundaries are the running totals.
+    boundary = 0
+    for group in group_lists[:-1]:
+        boundary += len(group)
+        ax.axhline(boundary, color="black", linewidth=2)
+        ax.axvline(boundary, color="black", linewidth=2)
+    plt.title(title)
+    plt.show()
+
+
+def pmr_target_correlation_table(
+    df: pd.DataFrame,
+    target: str,
+    names: Mapping[str, str] | None = None,
+    log_target: bool = False,
+    limits: tuple[float, float] = (0.3, 0.6),
+    curve_gap: float = 0.1,
+) -> Styler:
+    """Return how strongly each numeric feature is related to the target, strongest first.
+
+    A single correlation figure per feature hides whether the relationship is a straight
+    line, which linear regression assumes. This table puts the standard and the rank
+    correlation side by side to show it.
+
+    Parameters
+    ----------
+    df
+        The data, including the target column.
+    target
+        The column code of the target. Every other numeric column is treated as a feature.
+    names
+        Optional mapping of column code to business name. When given, a ``Name`` column is
+        added first and the target's name is used in column headings and the caption.
+    log_target
+        If True, add the correlation of each feature with ``log(target)``. Where it is
+        stronger than the plain correlation, taking the log of the target makes the
+        relationship more linear. The target must be positive.
+    limits
+        ``(moderate, strong)``. ``|correlation|`` at or above ``strong`` is "Strong"; at or
+        above ``moderate`` is "Moderate"; otherwise "Weak".
+    curve_gap
+        A relationship is labelled "Curved" when the rank correlation is stronger than the
+        standard one by at least this much.
+
+    Returns
+    -------
+    A pandas Styler. The underlying DataFrame is available as ``.data``.
+
+    Notes
+    -----
+    Columns:
+
+    * ``correlation``: Pearson. How close the relationship is to a straight line.
+    * ``rank correlation``: Spearman. Whether the target rises (or falls) consistently as the
+      feature increases, whether or not the path is a straight line.
+    * ``with log(target)``: only when ``log_target=True``.
+    * ``explains alone %``: the correlation squared, as a percentage: the share of the
+      variation in the target that this feature explains on its own.
+    * ``strength`` and ``shape``: the labels described above.
+
+    Colour key: green = strong, orange = moderate, grey = weak.
+    """
+    moderate_limit, strong_limit = limits
+    target_name = names.get(target, target) if names is not None else target
+    features = df.drop(columns=target).select_dtypes("number")
+    target_values = df[target]
+
+    table = pd.DataFrame({"correlation": features.corrwith(target_values)})
+    if names is not None:
+        table.insert(0, "Name", _business_names(table.index, names))
+    table["rank correlation"] = features.corrwith(target_values, method="spearman")
+    number_columns = ["correlation", "rank correlation"]
+    if log_target:
+        log_column = f"with log({target_name})"
+        table[log_column] = features.corrwith(np.log(target_values))
+        number_columns.append(log_column)
+    table["explains alone %"] = table["correlation"] ** 2 * 100
+
+    def describe_strength(correlation: float) -> str:
+        if abs(correlation) >= strong_limit:
+            return "Strong"
+        if abs(correlation) >= moderate_limit:
+            return "Moderate"
+        return "Weak"
+
+    table["strength"] = table["correlation"].map(describe_strength)
+    gap = table["rank correlation"].abs() - table["correlation"].abs()
+    table["shape"] = np.where(gap >= curve_gap, "Curved", "Close to linear")
+    # key=abs sorts by size, ignoring the sign.
+    table = table.sort_values("correlation", key=abs, ascending=False)
+
+    colours = {"Strong": "green", "Moderate": "darkorange", "Weak": "gray"}
+
+    def strength_colour(row: pd.Series) -> list[str]:
+        return [_ROW_STYLE.format(colour=colours[row["strength"]])] * len(row)
+
+    return (
+        table.style.apply(strength_colour, axis=1)
+        .format("{:+.2f}", subset=number_columns)
+        .format("{:.0f}", subset=["explains alone %"])
+        .set_caption(
+            f"Relationship with {target_name}. Green: strong ({strong_limit:g} or more). "
+            f"Orange: moderate ({moderate_limit:g} to {strong_limit:g}). Grey: weak."
+        )
+    )
+
+
+def pmr_strong_pairs_table(
+    df: pd.DataFrame,
+    target: str | None = None,
+    names: Mapping[str, str] | None = None,
+    limits: tuple[float, float] = (0.7, 0.9),
+) -> Styler:
+    """Return every pair of numeric variables with a strong correlation, grouped by meaning.
+
+    A strong correlation means two different things depending on the pair. Between a feature
+    and the target it is good news: the feature helps to predict the target. Between two
+    features it is a warning: they carry overlapping information (multicollinearity), which
+    makes their individual regression coefficients unreliable.
+
+    Parameters
+    ----------
+    df
+        The data. Correlations are calculated across all of its numeric columns.
+    target
+        Optional column code of the target. Pairs that include it are grouped as
+        "Link to <target>". Without it, every pair is treated as feature overlap.
+    names
+        Optional mapping of column code to business name. Variables are then shown as
+        "Name (CODE)".
+    limits
+        ``(strong, very_strong)``. Pairs with ``|correlation|`` at or above ``strong`` are
+        listed; feature pairs at or above ``very_strong`` are "Feature overlap: very strong".
+
+    Returns
+    -------
+    A pandas Styler indexed by (Group, Variable 1, Variable 2), most serious group first and
+    strongest pair first within each group. The DataFrame is available as ``.data``.
+
+    Colour key: red = very strong overlap, orange = strong overlap, green = link to target.
+    """
+    strong_limit, very_strong_limit = limits
+    corr = df.corr(numeric_only=True)
+
+    def label(column) -> str:
+        return f"{names.get(column, column)} ({column})" if names is not None else str(column)
+
+    target_name = names.get(target, target) if names is not None and target is not None else target
+    link_group = f"Link to {target_name}"
+    very_strong_group, strong_group = "Feature overlap: very strong", "Feature overlap: strong"
+
+    def describe_group(a, b, correlation: float) -> str:
+        # A pair that includes the target is a useful predictor, not a multicollinearity problem.
+        if target is not None and target in (a, b):
+            return link_group
+        return very_strong_group if abs(correlation) >= very_strong_limit else strong_group
+
+    # The matrix is symmetric and its diagonal is always 1, so for each column only the columns
+    # after it are checked. That lists every pair once and skips a variable paired with itself.
+    strong_pairs = [
+        (a, b, round(corr.loc[a, b], 2))
+        for i, a in enumerate(corr.columns)
+        for b in corr.columns[i + 1 :]
+        if abs(corr.loc[a, b]) >= strong_limit
+    ]
+    pairs = pd.DataFrame(
+        [
+            {
+                "Group": describe_group(a, b, r),
+                "Variable 1": label(a),
+                "Variable 2": label(b),
+                "Correlation": r,
+                "Direction": "Move together" if r > 0 else "Move in opposite directions",
+            }
+            for a, b, r in strong_pairs
+        ],
+        columns=["Group", "Variable 1", "Variable 2", "Correlation", "Direction"],
+    )
+
+    group_order = [very_strong_group, strong_group] + ([link_group] if target is not None else [])
+    pairs["Group"] = pd.Categorical(pairs["Group"], categories=group_order, ordered=True)
+    pairs = pairs.sort_values(
+        ["Group", "Correlation"], key=lambda s: s if s.name == "Group" else -s.abs()
+    )
+    # All three are needed in the index so that every row has a unique label, which the Styler
+    # requires. It also means each group name is shown once, with its pairs beside it.
+    pairs = pairs.set_index(["Group", "Variable 1", "Variable 2"])
+
+    colours = {very_strong_group: "red", strong_group: "darkorange", link_group: "green"}
+
+    def group_colour(row: pd.Series) -> list[str]:
+        # row.name is (Group, Variable 1, Variable 2), so row.name[0] is the group.
+        return [_ROW_STYLE.format(colour=colours[row.name[0]])] * len(row)
+
+    caption = "Red: very strong overlap between features. Orange: strong overlap."
+    if target is not None:
+        caption += f" Green: strong link to {target_name}."
+    return (
+        pairs.style.apply(group_colour, axis=1)
+        .format("{:+.2f}", subset=["Correlation"])
+        .set_caption(caption)
+    )
