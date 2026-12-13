@@ -553,3 +553,187 @@ def pmr_strong_pairs_table(
         .format("{:+.2f}", subset=["Correlation"])
         .set_caption(caption)
     )
+
+
+def pmr_outlier_flags(series: pd.Series, multiple: float = 1.5) -> tuple[pd.Series, pd.Series]:
+    """Flag the values lying more than ``multiple`` x IQR below Q1 or above Q3.
+
+    Q1 and Q3 are the 25th and 75th percentiles (the edges of the box in a box plot) and the
+    IQR is the distance between them. A multiple of 1.5 is the box plot rule for an outlier;
+    3 is the usual rule for an extreme outlier.
+
+    Returns
+    -------
+    ``(low, high)``: two True/False Series, for values below the lower fence and above the
+    upper fence. They are returned separately so each side can be counted on its own;
+    ``low | high`` gives all outliers.
+    """
+    q1, q3 = series.quantile([0.25, 0.75])
+    iqr = q3 - q1
+    return series < q1 - multiple * iqr, series > q3 + multiple * iqr
+
+
+def pmr_outlier_table(
+    df: pd.DataFrame,
+    columns: Sequence[str] | None = None,
+    names: Mapping[str, str] | None = None,
+    valid_ranges: Mapping[str, tuple[float, float]] | None = None,
+    segments: Mapping[str, pd.Series] | None = None,
+    min_pattern: int = 5,
+    normal_share: float = 0.7,
+    row_label: str = "rows",
+) -> Styler:
+    """Count the outliers in each column and gather the evidence needed to judge them.
+
+    For every column the table measures how many outliers there are, and then works through
+    three rules to reach an outcome:
+
+    1. **Valid**: is every value inside the range the measure can take? If not, it is a data
+       error to correct or remove.
+    2. **Mild or extreme**: are the outliers only between the 1.5 x IQR and 3 x IQR fences?
+       Mild outliers are the ordinary tail of a distribution and are kept.
+    3. **Explained**: for extreme outliers (beyond 3 x IQR), is there a pattern in the data
+       that accounts for them? If so they are kept; if not, their influence on the model
+       should be checked.
+
+    Parameters
+    ----------
+    df
+        The data.
+    columns
+        The columns to check. By default, every numeric column with more than two distinct
+        values (a box plot rule is not meaningful for a 0/1 flag).
+    names
+        Optional mapping of column code to business name. When given, a ``Name`` column is
+        added first.
+    valid_ranges
+        Optional mapping of column code to ``(lowest, highest)`` allowed value, for rule 1,
+        for example ``(0, 100)`` for a percentage or ``(0, np.inf)`` for a measure that cannot
+        be negative. A column left out is treated as valid whatever its values.
+    segments
+        Optional mapping of a label to a True/False Series marking a known group of rows, for
+        example ``{"Legacy Industrial towns": is_legacy_industrial}``. If every extreme outlier
+        of a column belongs to one segment, that is reported as the explanation.
+    min_pattern
+        The smallest number of extreme outliers that can count as a pattern. Fewer than this
+        cannot be explained by one, however alike they are.
+    normal_share
+        The percentage of values the 1.5 x IQR rule flags in a normal distribution (about 0.7).
+        It is the benchmark for the ``x normal`` column.
+    row_label
+        What one row of ``df`` represents, in the plural (for example "towns"). Used in the
+        column heading and explanations.
+
+    Returns
+    -------
+    A pandas Styler indexed by column code. The underlying DataFrame is available as ``.data``.
+
+    Notes
+    -----
+    Columns:
+
+    * ``All values valid``: rule 1.
+    * ``Outliers``, ``% of <rows>``, ``Low side``, ``High side``: counts by the 1.5 x IQR rule.
+    * ``x normal``: how many times more outliers than a normal distribution would produce. A
+      figure well above 1 means the column is not normally distributed (typically skewed),
+      not that it is full of mistakes.
+    * ``Extreme``: the number beyond 3 x IQR.
+    * ``What explains the extreme ones``: the first of these that applies. All of them belong
+      to one of the ``segments``; all of them hold exactly the same value, which points to a
+      recording limit (a cap); or over half of all rows share one value, so the IQR is very
+      narrow and ordinary values fall far outside it.
+    * ``Outcome``: the result of applying the three rules in order.
+
+    Colour key: green = no outliers or mild only, orange = extreme but explained,
+    red = needs action.
+    """
+    if columns is None:
+        numeric = df.select_dtypes("number")
+        columns = [column for column in numeric.columns if numeric[column].nunique() > 2]
+    valid_ranges = valid_ranges or {}
+    segments = segments or {}
+    share_column = f"% of {row_label}"
+
+    rows = []
+    for column in columns:
+        values = df[column]
+        low, high = pmr_outlier_flags(values, 1.5)
+        extreme_low, extreme_high = pmr_outlier_flags(values, 3)
+        extreme = extreme_low | extreme_high
+
+        # Rule 1: is every value inside the range this measure can take?
+        lowest_allowed, highest_allowed = valid_ranges.get(column, (-np.inf, np.inf))
+        all_valid = values.between(lowest_allowed, highest_allowed).all()
+
+        # Rule 3: is there a pattern in the data that explains the extreme outliers?
+        most_common_share = values.value_counts(normalize=True).iloc[0] * 100
+        segment = next(
+            (label for label, mask in segments.items() if (extreme & mask).sum() == extreme.sum()),
+            None,
+        )
+        if extreme.sum() == 0:
+            explanation = "-"
+        elif extreme.sum() < min_pattern:
+            explanation = f"None: too few {row_label} to be a pattern"
+        elif segment is not None:
+            explanation = f"All are {segment}"
+        elif values[extreme].nunique() == 1:
+            explanation = f"All sit at one value ({values[extreme].iloc[0]:g}), the cap"
+        elif most_common_share > 50:
+            explanation = (
+                f"{most_common_share:.0f}% of {row_label} share one value, "
+                "so the IQR is very narrow"
+            )
+        else:
+            explanation = "None found"
+
+        # Apply the rules in order to reach an outcome for this column.
+        if not all_valid:
+            outcome = "Invalid values: correct or remove"
+        elif (low | high).sum() == 0:
+            outcome = "No outliers"
+        elif extreme.sum() == 0:
+            outcome = "Mild only: keep"
+        elif explanation.startswith("None"):
+            outcome = "Extreme, unexplained: check influence"
+        else:
+            outcome = "Extreme, explained: keep"
+
+        share = (low | high).mean() * 100
+        row = {"Column": column}
+        if names is not None:
+            row["Name"] = names.get(column, column)
+        row.update(
+            {
+                "All values valid": "Yes" if all_valid else "No",
+                "Outliers": (low | high).sum(),
+                share_column: share,
+                "x normal": share / normal_share,
+                "Low side": low.sum(),
+                "High side": high.sum(),
+                "Extreme": extreme.sum(),
+                "What explains the extreme ones": explanation,
+                "Outcome": outcome,
+            }
+        )
+        rows.append(row)
+
+    outliers = pd.DataFrame(rows).set_index("Column")
+
+    def outcome_colour(row: pd.Series) -> list[str]:
+        if row["Outcome"] in ("No outliers", "Mild only: keep"):
+            colour = "green"
+        elif row["Outcome"] == "Extreme, explained: keep":
+            colour = "darkorange"
+        else:
+            colour = "red"
+        return [_ROW_STYLE.format(colour=colour)] * len(row)
+
+    return (
+        outliers.style.apply(outcome_colour, axis=1)
+        .format("{:.1f}", subset=[share_column, "x normal"])
+        .set_caption(
+            "Green: no outliers, or mild only. Orange: extreme outliers explained by a pattern. "
+            "Red: needs action."
+        )
+    )

@@ -8,6 +8,8 @@ from pmr_ds_utils import (
     pmr_correlation_groups,
     pmr_grouped_correlation_heatmap,
     pmr_histogram_boxplot,
+    pmr_outlier_flags,
+    pmr_outlier_table,
     pmr_strong_pairs_table,
     pmr_summary_table,
     pmr_target_correlation_table,
@@ -293,3 +295,91 @@ def test_grouped_correlation_heatmap_calculates_groups_from_target(opposing):
     plt.close("all")
     with pytest.raises(ValueError, match="either groups or target"):
         pmr_grouped_correlation_heatmap(opposing)
+
+
+@pytest.fixture
+def outlier_data() -> pd.DataFrame:
+    """100 rows; the body of each column is 1..90 spread evenly (Q1 about 25, Q3 about 75)."""
+    body = list(np.linspace(1, 90, 90))
+    return pd.DataFrame(
+        {
+            "clean": np.linspace(1, 100, 100),
+            "mild": body + [160.0] * 10,  # beyond 1.5 x IQR, inside 3 x IQR
+            "capped": body + [500.0] * 10,  # ten extreme values, all identical
+            "segment": body + list(np.linspace(400, 600, 10)),  # extreme, all in one segment
+            "lonely": body[:-1] + [45.0] * 10 + [900.0],  # a single extreme value
+            "scattered": body + list(np.linspace(400, 600, 10)),  # extreme, no explanation
+            "mostly_zero": [0.0] * 80 + list(np.linspace(10, 30, 20)),
+            "negative": [-5.0] + list(np.linspace(1, 99, 99)),
+            "flag": [0] * 95 + [1] * 5,
+        }
+    )
+
+
+def test_outlier_flags_sides():
+    series = pd.Series([-100.0, *np.linspace(1, 98, 98), 500.0])
+    low, high = pmr_outlier_flags(series)
+    assert low.sum() == 1 and low.iloc[0]
+    assert high.sum() == 1 and high.iloc[-1]
+    # A wider fence flags nothing on a symmetric column without extremes.
+    assert sum(flags.sum() for flags in pmr_outlier_flags(pd.Series(np.arange(100.0)), 3)) == 0
+
+
+def test_outlier_table_outcomes(outlier_data):
+    in_segment = pd.Series([False] * 90 + [True] * 10)
+    styled = pmr_outlier_table(
+        outlier_data.drop(columns="scattered"),
+        valid_ranges={"negative": (0, np.inf), "clean": (0, 100)},
+        segments={"special rows": in_segment},
+    )
+    table = styled.data
+    assert "flag" not in table.index  # binary columns are skipped by default
+    assert table["Outcome"].to_dict() == {
+        "clean": "No outliers",
+        "mild": "Mild only: keep",
+        "capped": "Extreme, explained: keep",
+        "segment": "Extreme, explained: keep",
+        "lonely": "Extreme, unexplained: check influence",
+        "mostly_zero": "Extreme, explained: keep",
+        "negative": "Invalid values: correct or remove",
+    }
+    explains = table["What explains the extreme ones"]
+    assert explains["clean"] == "-"
+    # Both capped and segment sit in the segment rows; the segment is checked first.
+    assert explains["segment"] == "All are special rows"
+    assert explains["lonely"] == "None: too few rows to be a pattern"
+    assert explains["mostly_zero"] == "80% of rows share one value, so the IQR is very narrow"
+    assert table.loc["negative", "All values valid"] == "No"
+    assert table.loc["mild", ["Outliers", "Low side", "High side", "Extreme"]].tolist() == [
+        10,
+        0,
+        10,
+        0,
+    ]
+    assert table.loc["mild", "% of rows"] == pytest.approx(10)
+    assert table.loc["mild", "x normal"] == pytest.approx(10 / 0.7)
+    html = styled.to_html()
+    assert all(f"color: {colour}" in html for colour in ("green", "darkorange", "red"))
+
+
+def test_outlier_table_cap_unexplained_and_options(outlier_data):
+    styled = pmr_outlier_table(
+        outlier_data,
+        columns=["capped", "scattered", "lonely"],
+        names={"capped": "Capped"},
+        min_pattern=1,
+        row_label="towns",
+    )
+    table = styled.data
+    assert list(table.index) == ["capped", "scattered", "lonely"]
+    assert table.index.name == "Column"
+    assert table.loc["capped", "Name"] == "Capped" and table.loc["lonely", "Name"] == "lonely"
+    assert "% of towns" in table.columns
+    assert (
+        table.loc["capped", "What explains the extreme ones"]
+        == "All sit at one value (500), the cap"
+    )
+    assert table.loc["scattered", "What explains the extreme ones"] == "None found"
+    assert table.loc["scattered", "Outcome"] == "Extreme, unexplained: check influence"
+    # With min_pattern=1 a single extreme value is allowed to count as a pattern (here, a cap).
+    assert table.loc["lonely", "Outcome"] == "Extreme, explained: keep"
