@@ -11,7 +11,7 @@ package are easy to tell apart from pandas, seaborn or statsmodels calls.
 Pin to a tag, so a notebook keeps producing the same output after the package changes:
 
 ```python
-%pip install -q "git+https://github.com/paulmarkrussell/pmr-ds-utils.git@v0.2.0"
+%pip install -q "git+https://github.com/paulmarkrussell/pmr-ds-utils.git@v0.3.0"
 ```
 
 ```python
@@ -41,7 +41,8 @@ All functions take an optional `names` dictionary mapping column codes to readab
 | `pmr_summary_table(df, names=None, skew_limits=(0.5, 2))` | `df.describe().T` plus three columns, with rows colour-coded by shape |
 | `pmr_concentration_table(df, names=None, limits=(20, 50))` | Distinct values per column and the share of rows on the most common value |
 | `pmr_histogram_boxplot(data, feature, names=None, figsize=(10, 5), bins=30)` | Box plot above a histogram with KDE, mean and median marked |
-| `pmr_grouped_correlation_heatmap(df, groups, names=None, title=..., figsize=(12, 8), cmap="Spectral")` | Correlation heatmap with the variables reordered into groups, and a line between groups |
+| `pmr_correlation_groups(df, target, standalone_below=0.3)` | Sorts the columns into those that move against the target, those that move with it, and standalone ones |
+| `pmr_grouped_correlation_heatmap(df, groups=None, names=None, title=..., target=None, standalone_below=0.3)` | Correlation heatmap with the variables reordered into groups, and a line between groups |
 | `pmr_target_correlation_table(df, target, names=None, log_target=False, limits=(0.3, 0.6), curve_gap=0.1)` | Each feature's correlation with the target, strongest first, with strength and shape labels |
 | `pmr_strong_pairs_table(df, target=None, names=None, limits=(0.7, 0.9))` | Every strongly correlated pair, grouped into feature overlap and links to the target |
 
@@ -72,8 +73,23 @@ pmr_histogram_boxplot(df, "CRIM", names=column_names)
 
 **`pmr_grouped_correlation_heatmap`** draws the usual correlation matrix with its rows and
 columns moved so that each group sits together. Nothing is recalculated; related variables are
-simply placed side by side so a wider pattern can be seen. `groups` is a dictionary of group
-label to column codes (or a list of lists), in the order the groups should appear.
+simply placed side by side so a wider pattern can be seen.
+
+Give it a `target` and it works the groups out itself with **`pmr_correlation_groups`**:
+variables negatively correlated with the target, variables positively correlated with it (and
+the target), and "standalone" variables whose strongest correlation with any other variable is
+below `standalone_below`.
+
+```python
+pmr_grouped_correlation_heatmap(df, target="MEDV", names=column_names)
+
+# The same groups as lists of column codes, to print or reuse:
+groups = pmr_correlation_groups(df, target="MEDV")
+groups["moves_against_target"]
+```
+
+To choose the groups yourself, pass `groups` as a dictionary of group label to column codes (or
+a list of lists), in the order the groups should appear.
 
 ```python
 pmr_grouped_correlation_heatmap(

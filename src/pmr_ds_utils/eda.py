@@ -243,13 +243,68 @@ def pmr_histogram_boxplot(
     plt.show()
 
 
+def pmr_correlation_groups(
+    df: pd.DataFrame,
+    target: str,
+    standalone_below: float = 0.3,
+) -> dict[str, list[str]]:
+    """Sort the numeric columns into groups by how they move with the target.
+
+    Reading down the target's column of a correlation matrix, the variables split into those
+    negatively correlated with it and those positively correlated with it. This function makes
+    that split, so the groups do not have to be typed in by hand.
+
+    Parameters
+    ----------
+    df
+        The data, including the target column.
+    target
+        The column code of the target.
+    standalone_below
+        A variable whose strongest correlation with any other variable is below this (ignoring
+        sign) is too weakly related to anything to belong to either group, and is kept apart.
+
+    Returns
+    -------
+    A dictionary of three lists of column codes, each in the order the columns appear in ``df``:
+
+    * ``"moves_against_target"``: negatively correlated with the target.
+    * ``"moves_with_target"``: positively correlated with the target, and the target itself.
+    * ``"standalone"``: only weakly related to anything, or with no correlation to measure
+      (for example a constant column).
+    """
+    corr = df.corr(numeric_only=True)
+    if target not in corr.columns:
+        raise ValueError(f"target {target!r} is not a numeric column of df")
+    groups: dict[str, list[str]] = {
+        "moves_against_target": [],
+        "moves_with_target": [],
+        "standalone": [],
+    }
+    for column in corr.columns:
+        if column == target:
+            groups["moves_with_target"].append(column)
+            continue
+        strongest = corr[column].drop(column).abs().max()
+        with_target = corr.loc[column, target]
+        if not strongest >= standalone_below or pd.isna(with_target) or with_target == 0:
+            groups["standalone"].append(column)
+        elif with_target < 0:
+            groups["moves_against_target"].append(column)
+        else:
+            groups["moves_with_target"].append(column)
+    return groups
+
+
 def pmr_grouped_correlation_heatmap(
     df: pd.DataFrame,
-    groups: Mapping[str, Sequence[str]] | Sequence[Sequence[str]],
+    groups: Mapping[str, Sequence[str]] | Sequence[Sequence[str]] | None = None,
     names: Mapping[str, str] | None = None,
     title: str = "Correlation matrix, variables grouped",
     figsize: tuple[float, float] = (12, 8),
     cmap: str = "Spectral",
+    target: str | None = None,
+    standalone_below: float = 0.3,
 ) -> None:
     """Plot the correlation matrix with its variables reordered into groups.
 
@@ -265,14 +320,24 @@ def pmr_grouped_correlation_heatmap(
     groups
         The groups, in the order they should appear: either a mapping of group label to a list
         of column codes, or simply a list of lists. Columns left out of every group are not
-        shown. A column may appear only once.
+        shown. A column may appear only once. Leave it out and give ``target`` to have the
+        groups worked out from the data.
     names
         Optional mapping of column code to business name, used for the axis labels.
     title, figsize, cmap
         Chart title, figure size in inches, and colour map. The colour scale always runs
         from -1 to +1, so two heatmaps can be compared.
+    target, standalone_below
+        Used only when ``groups`` is not given: the groups are then calculated with
+        ``pmr_correlation_groups(df, target, standalone_below)``, i.e. variables that move
+        against the target, variables that move with it, and standalone variables.
     """
+    if groups is None:
+        if target is None:
+            raise ValueError("give either groups or target")
+        groups = pmr_correlation_groups(df, target, standalone_below)
     group_lists = [list(g) for g in (groups.values() if isinstance(groups, Mapping) else groups)]
+    group_lists = [group for group in group_lists if group]  # an empty group draws nothing
     order = [column for group in group_lists for column in group]
     if len(order) != len(set(order)):
         raise ValueError("a column appears in more than one group")

@@ -1,6 +1,6 @@
 [project]
 name = "pmr-ds-utils"
-version = "0.2.0"
+version = "0.3.0"
 description = "Reusable data science helpers for notebooks: summary tables, plots and regression checks"
 readme = "README.md"
 license = "MIT"

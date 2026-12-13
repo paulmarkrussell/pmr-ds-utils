@@ -6,6 +6,7 @@ package are easy to tell apart from pandas, seaborn or statsmodels calls.
 
 from pmr_ds_utils.eda import (
     pmr_concentration_table,
+    pmr_correlation_groups,
     pmr_grouped_correlation_heatmap,
     pmr_histogram_boxplot,
     pmr_strong_pairs_table,
@@ -21,10 +22,11 @@ from pmr_ds_utils.regression import (
     pmr_vif_table,
 )
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "pmr_concentration_table",
+    "pmr_correlation_groups",
     "pmr_grouped_correlation_heatmap",
     "pmr_histogram_boxplot",
     "pmr_mae",

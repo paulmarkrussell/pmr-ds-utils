@@ -5,6 +5,7 @@ import pytest
 
 from pmr_ds_utils import (
     pmr_concentration_table,
+    pmr_correlation_groups,
     pmr_grouped_correlation_heatmap,
     pmr_histogram_boxplot,
     pmr_strong_pairs_table,
@@ -248,3 +249,47 @@ def test_grouped_correlation_heatmap_accepts_lists_and_validates(related):
         pmr_grouped_correlation_heatmap(related, [["linear"], ["linear"]])
     with pytest.raises(ValueError, match="not in df"):
         pmr_grouped_correlation_heatmap(related, [["missing"]])
+
+
+@pytest.fixture
+def opposing() -> pd.DataFrame:
+    rng = np.random.default_rng(2)
+    x = np.linspace(0, 1, 300)
+    return pd.DataFrame(
+        {
+            "down": -x + rng.normal(scale=0.1, size=300),
+            "up": x + rng.normal(scale=0.1, size=300),
+            "noise": rng.normal(size=300),
+            "y": x,
+            "down_2": -x + rng.normal(scale=0.1, size=300),
+            "constant": 1.0,
+            "text": ["a"] * 300,
+        }
+    )
+
+
+def test_correlation_groups_split_by_sign_in_dataset_order(opposing):
+    assert pmr_correlation_groups(opposing, "y") == {
+        "moves_against_target": ["down", "down_2"],
+        "moves_with_target": ["up", "y"],
+        "standalone": ["noise", "constant"],
+    }
+
+
+def test_correlation_groups_standalone_limit_and_bad_target(opposing):
+    # With no limit, noise is placed by the sign of its (tiny) correlation with the target.
+    groups = pmr_correlation_groups(opposing, "y", standalone_below=0)
+    assert groups["standalone"] == ["constant"]
+    assert "noise" in groups["moves_against_target"] + groups["moves_with_target"]
+    with pytest.raises(ValueError, match="not a numeric column"):
+        pmr_correlation_groups(opposing, "text")
+
+
+def test_grouped_correlation_heatmap_calculates_groups_from_target(opposing):
+    pmr_grouped_correlation_heatmap(opposing.drop(columns="constant"), target="y")
+    ax = plt.gcf().axes[0]
+    assert [t.get_text() for t in ax.get_xticklabels()] == ["down", "down_2", "up", "y", "noise"]
+    assert len(ax.lines) == 4
+    plt.close("all")
+    with pytest.raises(ValueError, match="either groups or target"):
+        pmr_grouped_correlation_heatmap(opposing)
